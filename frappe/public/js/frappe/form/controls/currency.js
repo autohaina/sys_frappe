@@ -291,7 +291,7 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 		if (this.df.is_filter) {
 			return frappe.ui.form.multi_currency.serialize_multi_currency_filter_value(value);
 		}
-		return frappe.ui.form.multi_currency.serialize_multi_currency_value(value);
+		return frappe.ui.form.multi_currency.serialize_multi_currency_value(value, undefined, this.get_precision());
 	}
 
 	validate(value) {

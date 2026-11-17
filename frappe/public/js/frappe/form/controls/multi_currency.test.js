@@ -89,6 +89,14 @@ test("serialize_multi_currency_value stores one field value as JSON", () => {
 	);
 });
 
+test("three-place currency values retain their precision in storage and display", () => {
+	const value = { currency: "CNY", amount: 10.004, exchange_rate: 1 };
+	const serialized = serialize_multi_currency_value(value, "CNY", 3);
+	assert.equal(JSON.parse(serialized).amount, 10.004);
+	assert.equal(format_multi_currency_value(serialized, 3), "CNY 10.004");
+	assert.equal(JSON.parse(serialize_multi_currency_value(value)).amount, 10);
+});
+
 test("serialize_multi_currency_value allows zero foreign amount without rate", () => {
 	assert.equal(
 		serialize_multi_currency_value({ currency: "USD", amount: 0, exchange_rate: 0 }),

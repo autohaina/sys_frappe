@@ -270,10 +270,11 @@
 		return { amount: value };
 	}
 
-	function normalize_multi_currency_value(value, base_currency = BASE_CURRENCY) {
+	function normalize_multi_currency_value(value, base_currency = BASE_CURRENCY, precision = 2) {
 		const parsed = parse_value(value);
 		const currency = normalize_currency(parsed.currency, base_currency);
-		const amount = round_money(parsed.amount);
+		const factor = 10 ** precision;
+		const amount = Math.round((to_number(parsed.amount) + Number.EPSILON) * factor) / factor;
 		const exchange_rate =
 			currency === normalize_currency(base_currency) ? 1 : to_number(parsed.exchange_rate);
 		const normalized = {
@@ -290,7 +291,7 @@
 		) {
 			return normalized;
 		}
-		normalized.base_amount = calculate_base_amount(
+		normalized.base_amount = normalized.currency === normalized.base_currency ? amount : calculate_base_amount(
 			normalized.amount,
 			normalized.currency,
 			normalized.exchange_rate,
@@ -299,8 +300,8 @@
 		return normalized;
 	}
 
-	function serialize_multi_currency_value(value, base_currency = BASE_CURRENCY) {
-		const normalized = normalize_multi_currency_value(value, base_currency);
+	function serialize_multi_currency_value(value, base_currency = BASE_CURRENCY, precision = 2) {
+		const normalized = normalize_multi_currency_value(value, base_currency, precision);
 		return JSON.stringify(normalized);
 	}
 
@@ -315,7 +316,7 @@
 	function format_multi_currency_value(value, precision = 2) {
 		const parsed = parse_value(value);
 		const currency = normalize_currency(parsed.currency);
-		const amount_value = round_money(parsed.amount);
+		const amount_value = to_number(parsed.amount);
 		const amount = typeof format_number === "function"
 			? format_number(amount_value, null, precision)
 			: amount_value.toLocaleString("en-US", {
