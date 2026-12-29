@@ -37,6 +37,10 @@ class Comment(Document):
 	no_feed_on_delete = True
 
 	def after_insert(self):
+		if self.reference_doctype:
+			cached_doctypes = frappe.cache.get_value(COMMENT_REFERENCE_DOCTYPES_CACHE_KEY)
+			if isinstance(cached_doctypes, list) and self.reference_doctype not in cached_doctypes:
+				frappe.cache.delete_value(COMMENT_REFERENCE_DOCTYPES_CACHE_KEY)
 		notify_mentions(self.reference_doctype, self.reference_name, self.content)
 		self.notify_change("add")
 
@@ -194,3 +198,160 @@ def update_comments_in_parent(reference_doctype, reference_name, _comments):
 		# Clear route cache
 		if route := frappe.get_cached_value(reference_doctype, reference_name, "route"):
 			clear_cache(route)
+
+
+COMMENT_REFERENCE_DOCTYPES_CACHE_KEY = "comment_reference_doctypes"
+
+
+def _get_comment_reference_doctypes() -> list[str]:
+	def _load() -> list[str]:
+		rows = frappe.db.sql(
+			"""
+			SELECT DISTINCT `reference_doctype`
+			FROM `tabComment`
+			WHERE `reference_doctype` IS NOT NULL AND `reference_doctype` != ''
+			"""
+		)
+		return [r[0] for r in rows if r and r[0]]
+
+	return frappe.cache.get_value(COMMENT_REFERENCE_DOCTYPES_CACHE_KEY, generator=_load) or []
+
+
+def _can_read_reference_doc(ref_doctype: str | None, ref_name: str | None, user: str) -> bool:
+	if not ref_doctype or ref_doctype == "Comment":
+		return False
+	if not frappe.db.exists("DocType", ref_doctype):
+		return False
+
+	meta = frappe.get_meta(ref_doctype)
+	if meta.istable:
+		return False
+	if meta.issingle:
+		return bool(frappe.has_permission(ref_doctype, "read", user=user))
+
+	if not ref_name:
+		return False
+	if not is_virtual_doctype(ref_doctype) and not frappe.db.exists(ref_doctype, ref_name):
+		return False
+	return bool(frappe.has_permission(ref_doctype, "read", doc=ref_name, user=user))
+
+
+def has_permission(doc=None, ptype: str | None = "read", user: str | None = None) -> bool:
+	from frappe.permissions import SYSTEM_USER_ROLE
+
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return True
+
+	roles = set(frappe.get_roles(user))
+	if "System Manager" in roles:
+		return True
+
+	ptype = ptype or "read"
+	if SYSTEM_USER_ROLE not in roles:
+		return False
+
+	if ptype not in ("read", "select"):
+		if "Website Manager" not in roles:
+			return False
+		if not doc:
+			return True
+		if isinstance(doc, str):
+			doc = frappe.get_doc("Comment", doc)
+		return doc.get("owner") == user or _can_read_reference_doc(
+			doc.get("reference_doctype"), doc.get("reference_name"), user
+		)
+
+	if not doc:
+		return True
+
+	if isinstance(doc, str):
+		doc = frappe.get_doc("Comment", doc)
+
+	if doc.get("owner") == user:
+		return True
+
+	return _can_read_reference_doc(doc.get("reference_doctype"), doc.get("reference_name"), user)
+
+
+def get_permission_query_conditions(user: str | None = None) -> str:
+	from frappe.model.db_query import DatabaseQuery
+	from frappe.permissions import SYSTEM_USER_ROLE, get_doctypes_with_read
+
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return ""
+
+	roles = set(frappe.get_roles(user))
+	if "System Manager" in roles:
+		return ""
+
+	if SYSTEM_USER_ROLE not in roles:
+		return "1=0"
+
+	escaped_user = frappe.db.escape(user, percent=False)
+	owner_condition = f"`tabComment`.`owner` = {escaped_user}"
+
+	if getattr(frappe.local, "_building_comment_perm_conditions", False):
+		return owner_condition
+
+	frappe.local._building_comment_perm_conditions = True
+	try:
+		ref_doctypes = _get_comment_reference_doctypes()
+		if not ref_doctypes:
+			return owner_condition
+
+		readable_by_role = set(get_doctypes_with_read())
+		shared_doctypes = set(frappe.share.get_shared_doctypes(user))
+		candidate_doctypes = readable_by_role | shared_doctypes
+
+		when_clauses = []
+		for dt in ref_doctypes:
+			if not dt or dt == "Comment" or dt not in candidate_doctypes:
+				continue
+			if not frappe.db.exists("DocType", dt):
+				continue
+
+			meta = frappe.get_meta(dt)
+			if meta.istable or is_virtual_doctype(dt):
+				continue
+
+			escaped_dt = frappe.db.escape(dt, percent=False)
+			if meta.issingle:
+				if frappe.has_permission(dt, "read", user=user):
+					when_clauses.append(f"WHEN {escaped_dt} THEN 1")
+				continue
+
+			if dt in readable_by_role:
+				try:
+					dq = DatabaseQuery(dt, user=user)
+					cond = dq.build_match_conditions(as_condition=True)
+				except frappe.PermissionError:
+					continue
+
+				if cond and not getattr(dq, "shared", None) and dt in shared_doctypes:
+					shared_names = frappe.share.get_shared(dt, user)
+					if shared_names:
+						escaped_names = ", ".join(frappe.db.escape(n, percent=False) for n in shared_names)
+						cond = f"(({cond}) OR (`tab{dt}`.`name` IN ({escaped_names})))"
+
+				where_part = f" AND ({cond})" if cond else ""
+				when_clauses.append(
+					f"WHEN {escaped_dt} THEN EXISTS ("
+					f"SELECT 1 FROM `tab{dt}` WHERE `tab{dt}`.`name` = `tabComment`.`reference_name`{where_part}"
+					f")"
+				)
+			elif dt in shared_doctypes:
+				shared_names = frappe.share.get_shared(dt, user)
+				if shared_names:
+					escaped_names = ", ".join(frappe.db.escape(n, percent=False) for n in shared_names)
+					when_clauses.append(
+						f"WHEN {escaped_dt} THEN `tabComment`.`reference_name` IN ({escaped_names})"
+					)
+
+		if not when_clauses:
+			return owner_condition
+
+		return f"({owner_condition} OR (CASE `tabComment`.`reference_doctype` {' '.join(when_clauses)} ELSE 0 END))"
+	finally:
+		frappe.local._building_comment_perm_conditions = False

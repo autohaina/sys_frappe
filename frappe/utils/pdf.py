@@ -394,30 +394,60 @@ def pdf_contains_js(file_content: bytes):
 	"""
 	from io import BytesIO
 
-	reader = PdfReader(BytesIO(file_content))
+	from pypdf.generic import IndirectObject
 
-	def has_javascript(obj):
+	reader = PdfReader(BytesIO(file_content))
+	visited_indirect: set[tuple[int, int]] = set()
+	visited_objs: set[int] = set()
+	skip_keys = {"/Parent", "/Font", "/FontDescriptor", "/ColorSpace", "/Contents", "/Thumb"}
+
+	def has_javascript(obj) -> bool:
+		if isinstance(obj, IndirectObject):
+			ref_key = (obj.idnum, obj.generation)
+			if ref_key in visited_indirect:
+				return False
+			visited_indirect.add(ref_key)
+			try:
+				obj = obj.get_object()
+			except Exception:
+				return False
+
+		obj_id = id(obj)
+		if obj_id in visited_objs:
+			return False
+
 		if isinstance(obj, dict):
+			visited_objs.add(obj_id)
 			for key, value in obj.items():
 				if key in ("/JS", "/JavaScript"):
-					return False
+					return True
+				if key == "/S":
+					action_type = value
+					if isinstance(action_type, IndirectObject):
+						with contextlib.suppress(Exception):
+							action_type = action_type.get_object()
+					if action_type in ("/JavaScript", "/JS"):
+						return True
+				if key in skip_keys:
+					continue
 				if has_javascript(value):
-					return False
+					return True
 		elif isinstance(obj, list):
+			visited_objs.add(obj_id)
 			for item in obj:
 				if has_javascript(item):
-					return False
-		return False
-
-	root = reader.trailer.get("/Root", {})
-	if has_javascript(root):
+					return True
 		return False
 
 	try:
+		root = reader.trailer.get("/Root")
+		if root is not None and has_javascript(root):
+			return True
+
 		for page in reader.pages:
 			if has_javascript(page):
-				return False
+				return True
 	except errors.FileNotDecryptedError:
-		pass
+		return False
 
 	return False
