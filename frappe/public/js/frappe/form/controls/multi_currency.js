@@ -189,8 +189,14 @@
 		return (
 			normalized_currency !== BASE_CURRENCY &&
 			Boolean(get_counter_currency(normalized_currency)) &&
-			to_number(exchange_rate) > 0
+			is_valid_foreign_exchange_rate(exchange_rate)
 		);
+	}
+
+	// 外币对人民币的汇率不可能正好是 1：1 是人民币状态遗留下来的值，不能当外币汇率用
+	function is_valid_foreign_exchange_rate(exchange_rate) {
+		const rate = to_number(exchange_rate);
+		return rate > 0 && rate !== 1;
 	}
 
 	function set_document_currency({ frm, doc, doctype, docname, currency_field, currency }) {
@@ -374,6 +380,7 @@
 		get_document_usd_cny_rate,
 		get_usd_cny_exchange_rate_args,
 		is_multi_currency_df,
+		is_valid_foreign_exchange_rate,
 		normalize_multi_currency_value,
 		open_grid_multi_currency_menu,
 		parse_multi_currency_options,

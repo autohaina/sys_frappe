@@ -280,6 +280,12 @@ test("should_cache_saved_exchange_rate ignores CNY self rate", () => {
 	assert.equal(should_cache_saved_exchange_rate("RUB", 0.089), true);
 });
 
+test("should_cache_saved_exchange_rate rejects a leftover rate of 1 for foreign currency", () => {
+	assert.equal(should_cache_saved_exchange_rate("USD", 1), false);
+	assert.equal(should_cache_saved_exchange_rate("USD", "1.0"), false);
+	assert.equal(should_cache_saved_exchange_rate("USD", 0), false);
+});
+
 test("set_document_currency updates parent form currency field", () => {
 	const calls = [];
 	const frm = {
@@ -396,6 +402,41 @@ test("multi-currency picker keeps normal stacking order until its menu is opened
 	assert.ok(setup_method, "setup_multi_currency_input method should exist");
 	assert.doesNotMatch(setup_method, /multi-currency-picker[^`]*z-index:\s*[1-9]/);
 	assert.match(setup_method, /\$input\.after\(this\.\$currency_picker\);/);
+});
+
+test("multi-currency amount control never caches rate 1 and forgets rates when the document changes", () => {
+	const vm = require("node:vm");
+	const control_source = fs.readFileSync(path.join(__dirname, "currency.js"), "utf8");
+	const context = {
+		flt: (value) => Number(value) || 0,
+		cint: (value) => parseInt(value, 10) || 0,
+		frappe: {
+			ui: {
+				form: {
+					ControlFloat: class {},
+					multi_currency: require("./multi_currency.js"),
+				},
+			},
+		},
+	};
+	vm.createContext(context);
+	vm.runInContext(control_source, context);
+	const control = new context.frappe.ui.form.ControlCurrency();
+	control.doctype = "payment_application";
+
+	control.docname = "PA-OLD";
+	control.reset_exchange_rate_cache_on_document_change();
+	assert.equal(control.set_cached_exchange_rate("USD", 1), 0);
+	assert.equal(control.get_cached_exchange_rate("USD"), 0);
+	assert.equal(control.set_cached_exchange_rate("USD", 6.672), 6.672);
+	assert.equal(control.get_cached_exchange_rate("USD"), 6.672);
+
+	control.reset_exchange_rate_cache_on_document_change();
+	assert.equal(control.get_cached_exchange_rate("USD"), 6.672);
+
+	control.docname = "new-payment_application-1";
+	control.reset_exchange_rate_cache_on_document_change();
+	assert.equal(control.get_cached_exchange_rate("USD"), 0);
 });
 
 test("multi-currency amount control commits only on native change", () => {

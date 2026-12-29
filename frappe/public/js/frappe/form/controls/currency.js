@@ -242,6 +242,7 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 		if (!this.$input) {
 			return;
 		}
+		this.reset_exchange_rate_cache_on_document_change();
 		const parsed = this.parse_saved_multi_currency_value(value);
 		const normalized = {
 			currency: parsed.currency || this.get_document_currency(),
@@ -250,7 +251,7 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 		};
 		if (
 			normalized.currency === "USD" &&
-			flt(normalized.exchange_rate) > 0
+			frappe.ui.form.multi_currency.is_valid_foreign_exchange_rate(normalized.exchange_rate)
 		) {
 			this.set_cached_exchange_rate(normalized.currency, normalized.exchange_rate);
 		}
@@ -369,7 +370,19 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 		);
 	}
 
+	// 同一个表单控件会在多张单据之间复用，换单据时清掉上一张单据留下的汇率缓存
+	reset_exchange_rate_cache_on_document_change() {
+		const document_key = `${this.doctype || ""}::${this.docname || this.doc?.name || ""}`;
+		if (this.exchange_rate_document_key === document_key) {
+			return;
+		}
+		this.exchange_rate_document_key = document_key;
+		this.exchange_rates = {};
+		this.exchange_rate_promises = {};
+	}
+
 	async refresh_multi_currency_read_only_state(value) {
+		this.reset_exchange_rate_cache_on_document_change();
 		this.ensure_multi_currency_base_amount_line();
 		const parsed = this.parse_saved_multi_currency_value(value);
 		const currency = parsed.currency || this.get_document_currency();
@@ -444,6 +457,10 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 			return 1;
 		}
 		this.exchange_rates = this.exchange_rates || {};
+		if (!frappe.ui.form.multi_currency.is_valid_foreign_exchange_rate(rate)) {
+			delete this.exchange_rates[normalized_currency];
+			return 0;
+		}
 		this.exchange_rates[normalized_currency] = flt(rate);
 		return this.exchange_rates[normalized_currency];
 	}
@@ -464,7 +481,7 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 			return Promise.resolve(1);
 		}
 		const document_exchange_rate = this.get_document_exchange_rate(normalized_currency);
-		if (document_exchange_rate > 0) {
+		if (frappe.ui.form.multi_currency.is_valid_foreign_exchange_rate(document_exchange_rate)) {
 			this.set_cached_exchange_rate(normalized_currency, document_exchange_rate);
 			return Promise.resolve(document_exchange_rate);
 		}

@@ -562,16 +562,19 @@ function upload_file(file, i) {
 				file.total = e.total;
 			}
 		});
-		xhr.upload.addEventListener("load", (e) => {
-			file.uploading = false;
-			resolve();
-		});
 		xhr.addEventListener("error", (e) => {
+			file.uploading = false;
+			file.failed = true;
+			reject();
+		});
+		xhr.addEventListener("abort", (e) => {
+			file.uploading = false;
 			file.failed = true;
 			reject();
 		});
 		xhr.onreadystatechange = () => {
 			if (xhr.readyState == XMLHttpRequest.DONE) {
+				file.uploading = false;
 				if (xhr.status === 200) {
 					file.request_succeeded = true;
 					let r = null;
@@ -630,6 +633,12 @@ function upload_file(file, i) {
 						// pass
 					}
 					frappe.request.cleanup({}, error);
+				}
+
+				if (xhr.status === 0) {
+					reject();
+				} else {
+					resolve();
 				}
 			}
 		};
