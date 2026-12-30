@@ -64,7 +64,11 @@
 			</div>
 		</div>
 		<div style="width: 100%">
-			<div v-if="file.error_message" class="alert alert-danger mb-0 mt-2" role="alert">
+			<div
+				v-if="file.error_message"
+				class="file-error alert alert-danger mb-0 mt-2"
+				role="alert"
+			>
 				{{ file.error_message }}
 			</div>
 			<div
@@ -263,5 +267,10 @@ onMounted(() => {
 
 .config-area {
 	gap: 0.5rem;
+}
+
+.file-error {
+	white-space: pre-line;
+	word-break: break-word;
 }
 </style>

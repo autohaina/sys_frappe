@@ -242,6 +242,7 @@ import FileBrowser from "./FileBrowser.vue";
 import WebLink from "./WebLink.vue";
 import GoogleDrivePicker from "../../integrations/google_drive_picker";
 import ImageCropper from "./ImageCropper.vue";
+import { format_upload_error_message, parse_upload_response } from "./upload_error";
 
 // props
 const props = defineProps({
@@ -634,39 +635,17 @@ function upload_file(file, i) {
 					}
 				} else if (xhr.status === 403) {
 					file.failed = true;
-					let response = parse_error_response(xhr.responseText);
-					file.error_message = response.error_message
-						? __("Not permitted. {0}.", [response.error_message])
-						: __("Not permitted");
-					if (response.server_messages.length) {
-						file.error_message += `\n${response.server_messages.join("\n")}`;
-					}
-				} else if (xhr.status === 413) {
+					let response = parse_upload_response(xhr.responseText);
+					file.error_message = format_upload_error_message(xhr, response, __);
+				} else if (xhr.status === 413 || xhr.status === 417) {
+					// 417: regular frappe.throw() in backend, shown inline only (no cleanup -> no extra msgprint)
 					file.failed = true;
-					file.error_message = __("Size exceeds the maximum allowed file size.");
-				} else if (xhr.status === 417) {
-					// regular frappe.throw() in backend
-					file.failed = true;
-					let response = parse_error_response(xhr.responseText);
-					file.error_message = response.server_messages.length
-						? response.server_messages.join("\n")
-						: __("File upload failed.");
+					let response = parse_upload_response(xhr.responseText);
+					file.error_message = format_upload_error_message(xhr, response, __);
 				} else {
 					file.failed = true;
-					let detail =
-						xhr.statusText ||
-						__("Server error during upload. The file might be corrupted.");
-					file.error_message =
-						xhr.status === 0
-							? __("XMLHttpRequest Error")
-							: `${xhr.status} : ${detail}`;
-
-					let error = null;
-					try {
-						error = JSON.parse(xhr.responseText);
-					} catch (e) {
-						// pass
-					}
+					let error = parse_upload_response(xhr.responseText);
+					file.error_message = format_upload_error_message(xhr, error, __);
 					frappe.request.cleanup({}, error);
 				}
 
@@ -725,33 +704,6 @@ function upload_file(file, i) {
 
 		xhr.send(form_data);
 	});
-}
-function parse_error_response(response_text) {
-	let error_message = "";
-	let server_messages = [];
-
-	try {
-		let response = JSON.parse(response_text);
-		error_message = response._error_message || "";
-
-		try {
-			server_messages.push(
-				...JSON.parse(response._server_messages || "[]").map((m) => {
-					let parsed = JSON.parse(m);
-					return parsed.message;
-				})
-			);
-		} catch (e) {
-			console.warn("Failed to parse server message", e);
-		}
-	} catch (e) {
-		console.warn("Failed to parse error response", e);
-	}
-
-	return {
-		error_message,
-		server_messages,
-	};
 }
 function capture_image() {
 	const capture = new frappe.ui.Capture({
