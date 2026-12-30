@@ -8,6 +8,7 @@ from frappe.desk.notifications import notify_mentions
 from frappe.exceptions import ImplicitCommitError
 from frappe.model.document import Document
 from frappe.model.utils import is_virtual_doctype
+from frappe.permissions import SYSTEM_USER_ROLE, get_doctypes_with_read, has_controller_permissions
 from frappe.website.utils import clear_cache
 
 
@@ -41,19 +42,27 @@ class Comment(Document):
 			cached_doctypes = frappe.cache.get_value(COMMENT_REFERENCE_DOCTYPES_CACHE_KEY)
 			if isinstance(cached_doctypes, list) and self.reference_doctype not in cached_doctypes:
 				frappe.cache.delete_value(COMMENT_REFERENCE_DOCTYPES_CACHE_KEY)
-		notify_mentions(self.reference_doctype, self.reference_name, self.content)
+		notify_mentions(
+			self.reference_doctype,
+			self.reference_name,
+			self.content,
+			source_doctype=self.doctype,
+			source_name=self.name,
+		)
 		self.notify_change("add")
 
 	def validate(self):
-		if not self.reference_owner:
+		if self.reference_doctype and self.reference_name and not self.reference_owner:
 			self.reference_owner = frappe.db.get_value(
 				self.reference_doctype, self.reference_name, "owner"
 			)
-		if not self.reference_owner_mail:
+		if self.reference_owner and not self.reference_owner_mail:
 			self.reference_owner_mail = frappe.db.get_value("User", self.reference_owner, "email")
 		if not self.comment_email:
 			self.comment_email = frappe.session.user
-		self.content = frappe.utils.sanitize_html(self.content, always_sanitize=True)
+		self.content = frappe.utils.sanitize_html(
+			self.content, always_sanitize=True, disallowed_tags=["form", "input", "button"]
+		)
 
 	def on_update(self):
 		update_comment_in_doc(self)
@@ -98,46 +107,70 @@ def on_doctype_update():
 	frappe.db.add_index("Comment", ["reference_doctype", "reference_name"])
 
 
+MAX_COMMENT_CHAIN_DEPTH = 10
+# a comment's reference can be another Comment, so read access comes from the real
+# document at the end of the chain: Comment -> Comment -> ToDo checks read on the ToDo.
+# a chain that never reaches a document is refused
+
+
+def get_document_comments(
+	reference_doctype: str,
+	reference_name: str | int,
+	fields: list[str],
+	comment_types: list[str] | None = None,
+	extra_filters: list | None = None,
+	user: str | None = None,
+	**kwargs,
+) -> list[frappe._dict]:
+	"""Read a document's comment rows, honouring the Comment `has_permission` hooks.
+
+	The caller must have checked read on the document. Pass `user` to compose for someone
+	other than the session user, as the follow digests do. Hooks decide per comment type and
+	are handed the reference and the type only, so one reading any other field sees nothing.
+	"""
+	filters = [
+		["reference_doctype", "=", reference_doctype],
+		["reference_name", "=", reference_name],
+		*(extra_filters or []),
+	]
+
+	if comment_types is None:
+		comment_types = frappe.get_all("Comment", filters=filters, pluck="comment_type", distinct=True)
+
+	def permitted(comment_type: str) -> bool:
+		probe = frappe._dict(
+			doctype="Comment",
+			name=None,
+			reference_doctype=reference_doctype,
+			reference_name=reference_name,
+			comment_type=comment_type,
+		)
+		return has_controller_permissions(probe, "read", user=user)
+
+	if not (allowed := [comment_type for comment_type in comment_types if permitted(comment_type)]):
+		return []
+
+	filters.append(["comment_type", "in", allowed])
+	return frappe.get_all("Comment", fields=fields, filters=filters, **kwargs)
+
+
 def update_comment_in_doc(doc):
-	"""Updates `_comments` (JSON) property in parent Document.
-	Creates a column `_comments` if property does not exist.
+	"""Record `doc` in the parent's `_comments`, a JSON list of `{"name": ...}` that only
+	feeds the list view comment count.
 
 	Only user created Communication or Comment of type Comment are saved.
-
-	`_comments` format
-
-	        {
-	                "comment": [String],
-	                "by": [user],
-	                "name": [Comment Document name]
-	        }"""
+	"""
 
 	# only comments get updates, not likes, assignments etc.
 	if doc.doctype == "Comment" and doc.comment_type != "Comment":
 		return
 
-	def get_truncated(content):
-		return (content[:97] + "...") if len(content) > 100 else content
-
 	if doc.reference_doctype and doc.reference_name and doc.content:
 		_comments = get_comments_from_parent(doc)
+		if any(c.get("name") == doc.name for c in _comments):
+			return
 
-		updated = False
-		for c in _comments:
-			if c.get("name") == doc.name:
-				c["comment"] = get_truncated(doc.content)
-				updated = True
-
-		if not updated:
-			_comments.append(
-				{
-					"comment": get_truncated(doc.content),
-					# "comment_email" for Comment and "sender" for Communication
-					"by": getattr(doc, "comment_email", None) or getattr(doc, "sender", None) or doc.owner,
-					"name": doc.name,
-				}
-			)
-
+		_comments.append({"name": doc.name})
 		update_comments_in_parent(doc.reference_doctype, doc.reference_name, _comments)
 
 
@@ -177,11 +210,12 @@ def update_comments_in_parent(reference_doctype, reference_name, _comments):
 	):
 		return
 
+	# entries written before this carried the comment text; drop everything but the name
+	_comments = [{"name": c["name"]} for c in _comments[-100:] if c.get("name")]
+
 	try:
-		# use sql, so that we do not mess with the timestamp
-		frappe.db.sql(
-			f"""update `tab{reference_doctype}` set `_comments`=%s where name=%s""",  # nosec
-			(json.dumps(_comments[-100:]), reference_name),
+		frappe.db.set_value(
+			reference_doctype, reference_name, "_comments", json.dumps(_comments), update_modified=False
 		)
 
 	except Exception as e:
@@ -217,91 +251,84 @@ def _get_comment_reference_doctypes() -> list[str]:
 	return frappe.cache.get_value(COMMENT_REFERENCE_DOCTYPES_CACHE_KEY, generator=_load) or []
 
 
-def _can_read_reference_doc(ref_doctype: str | None, ref_name: str | None, user: str) -> bool:
-	if not ref_doctype or ref_doctype == "Comment":
-		return False
-	if not frappe.db.exists("DocType", ref_doctype):
-		return False
-
-	meta = frappe.get_meta(ref_doctype)
-	if meta.istable:
-		return False
-	if meta.issingle:
-		return bool(frappe.has_permission(ref_doctype, "read", user=user))
-
-	if not ref_name:
-		return False
-	if not is_virtual_doctype(ref_doctype) and not frappe.db.exists(ref_doctype, ref_name):
-		return False
-	return bool(frappe.has_permission(ref_doctype, "read", doc=ref_name, user=user))
-
-
-def has_permission(doc=None, ptype: str | None = "read", user: str | None = None) -> bool:
-	from frappe.permissions import SYSTEM_USER_ROLE
-
+def has_permission(doc=None, ptype="read", user=None, debug=False) -> bool:
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return True
 
 	roles = set(frappe.get_roles(user))
-	if "System Manager" in roles:
-		return True
-
-	ptype = ptype or "read"
 	if SYSTEM_USER_ROLE not in roles:
 		return False
 
-	if ptype not in ("read", "select"):
+	if ptype and ptype not in ("read", "select"):
+		if "System Manager" in roles:
+			return True
 		if "Website Manager" not in roles:
 			return False
-		if not doc:
-			return True
-		if isinstance(doc, str):
-			doc = frappe.get_doc("Comment", doc)
-		return doc.get("owner") == user or _can_read_reference_doc(
-			doc.get("reference_doctype"), doc.get("reference_name"), user
-		)
 
 	if not doc:
 		return True
-
 	if isinstance(doc, str):
 		doc = frappe.get_doc("Comment", doc)
 
-	if doc.get("owner") == user:
-		return True
+	reference_doctype, reference_name = doc.reference_doctype, doc.reference_name
+	seen = {doc.name}
+	for _ in range(MAX_COMMENT_CHAIN_DEPTH):
+		if not reference_doctype:
+			return not reference_name
+		if reference_doctype != "Comment":
+			if not frappe.db.exists("DocType", reference_doctype):
+				return False
+			meta = frappe.get_meta(reference_doctype)
+			if meta.istable:
+				return False
+			if meta.issingle:
+				return frappe.has_permission(reference_doctype, "read", user=user, debug=debug)
+			if not reference_name or (
+				not is_virtual_doctype(reference_doctype) and not frappe.db.exists(reference_doctype, reference_name)
+			):
+				return False
+			return frappe.has_permission(
+				reference_doctype, "read", doc=reference_name, user=user, debug=debug
+			)
 
-	return _can_read_reference_doc(doc.get("reference_doctype"), doc.get("reference_name"), user)
+		if not reference_name or reference_name in seen:
+			return False
+		seen.add(reference_name)
+		reference = frappe.db.get_value("Comment", reference_name, ["reference_doctype", "reference_name"])
+		if reference is None:
+			return False
+		reference_doctype, reference_name = reference
+
+	return False
 
 
 def get_permission_query_conditions(user: str | None = None) -> str:
 	from frappe.model.db_query import DatabaseQuery
-	from frappe.permissions import SYSTEM_USER_ROLE, get_doctypes_with_read
 
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return ""
 
 	roles = set(frappe.get_roles(user))
-	if "System Manager" in roles:
-		return ""
-
 	if SYSTEM_USER_ROLE not in roles:
 		return "1=0"
 
-	escaped_user = frappe.db.escape(user, percent=False)
-	owner_condition = f"`tabComment`.`owner` = {escaped_user}"
+	unreferenced = (
+		"(COALESCE(`tabComment`.`reference_doctype`, '') = '' "
+		"AND COALESCE(`tabComment`.`reference_name`, '') = '')"
+	)
 
 	if getattr(frappe.local, "_building_comment_perm_conditions", False):
-		return owner_condition
+		return unreferenced
 
 	frappe.local._building_comment_perm_conditions = True
 	try:
 		ref_doctypes = _get_comment_reference_doctypes()
 		if not ref_doctypes:
-			return owner_condition
+			return unreferenced
 
-		readable_by_role = set(get_doctypes_with_read())
+		readable_by_role = set(get_doctypes_with_read(user))
 		shared_doctypes = set(frappe.share.get_shared_doctypes(user))
 		candidate_doctypes = readable_by_role | shared_doctypes
 
@@ -319,7 +346,7 @@ def get_permission_query_conditions(user: str | None = None) -> str:
 			escaped_dt = frappe.db.escape(dt, percent=False)
 			if meta.issingle:
 				if frappe.has_permission(dt, "read", user=user):
-					when_clauses.append(f"WHEN {escaped_dt} THEN 1")
+					when_clauses.append(f"WHEN {escaped_dt} THEN 1=1")
 				continue
 
 			if dt in readable_by_role:
@@ -350,8 +377,8 @@ def get_permission_query_conditions(user: str | None = None) -> str:
 					)
 
 		if not when_clauses:
-			return owner_condition
+			return unreferenced
 
-		return f"({owner_condition} OR (CASE `tabComment`.`reference_doctype` {' '.join(when_clauses)} ELSE 0 END))"
+		return f"({unreferenced} OR (CASE `tabComment`.`reference_doctype` {' '.join(when_clauses)} ELSE 1=0 END))"
 	finally:
 		frappe.local._building_comment_perm_conditions = False

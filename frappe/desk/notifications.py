@@ -243,7 +243,7 @@ def get_filters_for(doctype):
 
 @frappe.whitelist()
 @frappe.read_only()
-def get_open_count(doctype: str, name: str, items=None):
+def get_open_count(doctype: str, name: str | int, items: str | list[str] | None = None):
 	"""Get count for internal and external links for given transactions
 
 	:param doctype: Reference DocType
@@ -254,10 +254,9 @@ def get_open_count(doctype: str, name: str, items=None):
 		return {"count": []}
 
 	# None of the count queries should take more than 1s individually
-	frappe.db.set_execution_timeout(1)
-
 	try:
-		return _get_linked_document_counts(doctype, name, items)
+		with frappe.db.execution_timeout(1):
+			return _get_linked_document_counts(doctype, name, items)
 	except Exception as e:
 		if frappe.db.is_statement_timeout(e):
 			return {"count": []}
@@ -387,19 +386,10 @@ def get_dynamic_link_filters(doctype, links, fieldname):
 	return {doctype_fieldname: doctype_value}
 
 
-"""当用户在评论中被@提及时发送通知
-
-参数:
-- ref_doctype: 引用的文档类型
-- ref_name: 引用的文档名称
-- content: 评论内容
-
-功能说明:
-当用户在评论中使用@提及其他用户时，此函数会提取被提及的用户
-并向他们发送通知，告知谁在哪个文档的评论中提到了他们。
-"""
-def notify_mentions(ref_doctype, ref_name, content):	
-	# 检查必要参数是否存在
+def notify_mentions(ref_doctype, ref_name, content, source_doctype=None, source_name=None):
+	"""当用户在评论中被 @ 提及时发送通知。
+	`source_doctype` / `source_name` 标识提及所在的记录（如 Comment）。
+	"""
 	if ref_doctype and ref_name and content:
 		# 从评论内容中提取被@提及的用户名
 		mentions = extract_mentions(content)
@@ -430,12 +420,14 @@ def notify_mentions(ref_doctype, ref_name, content):
 
 		# 准备通知文档数据
 		notification_doc = {
-			"type": "Mention",  # 通知类型为提及
-			"document_type": ref_doctype,  # 引用的文档类型
-			"document_name": ref_name,  # 引用的文档名称
-			"subject": notification_message,  # 通知主题
-			"from_user": frappe.session.user,  # 发送通知的用户
-			"email_content": content,  # 完整的评论内容
+			"type": "Mention",
+			"document_type": ref_doctype,
+			"document_name": ref_name,
+			"source_doctype": source_doctype,
+			"source_name": source_name,
+			"subject": notification_message,
+			"from_user": frappe.session.user,
+			"email_content": content,
 		}
 
 		# 异步创建并发送通知

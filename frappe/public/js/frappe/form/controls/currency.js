@@ -476,6 +476,7 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 	}
 
 	get_exchange_rate(currency) {
+		this.reset_exchange_rate_cache_on_document_change();
 		const normalized_currency = this.normalize_exchange_currency(currency);
 		if (!frappe.ui.form.multi_currency.get_counter_currency(normalized_currency)) {
 			return Promise.resolve(1);
@@ -494,11 +495,13 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 			return this.exchange_rate_promises[normalized_currency];
 		}
 
-		this.exchange_rate_promises[normalized_currency] = new Promise((resolve) => {
+		const pending = this.exchange_rate_promises;
+		pending[normalized_currency] = new Promise((resolve) => {
 			frappe.call({
 				method: "erpnext.setup.utils.get_exchange_rate",
 				args: frappe.ui.form.multi_currency.get_exchange_rate_args(normalized_currency),
 				callback: (response) => {
+					if (pending !== this.exchange_rate_promises) return resolve(0);
 					const rate = this.set_cached_exchange_rate(normalized_currency, response.message);
 					if (!rate) {
 						this.exchange_rate_promises[normalized_currency] = null;
@@ -506,7 +509,7 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 					resolve(rate);
 				},
 				error: () => {
-					this.exchange_rate_promises[normalized_currency] = null;
+					pending[normalized_currency] = null;
 					resolve(0);
 				},
 			});
@@ -532,14 +535,13 @@ frappe.ui.form.ControlCurrency = class ControlCurrency extends frappe.ui.form.Co
 	get_precision() {
 		// always round based on field precision or currency's precision
 		// this method is also called in this.parse()
-		if (typeof this.df.precision != "number" && !this.df.precision) {
-			if (frappe.boot.sysdefaults.currency_precision) {
-				this.df.precision = frappe.boot.sysdefaults.currency_precision;
-			} else {
-				this.df.precision = get_number_format_info(this.get_number_format()).precision;
-			}
+		if (typeof this.df.precision == "number" || this.df.precision) {
+			return this.df.precision;
 		}
 
-		return this.df.precision;
+		return (
+			frappe.boot.sysdefaults.currency_precision ||
+			get_number_format_info(this.get_number_format()).precision
+		);
 	}
 };

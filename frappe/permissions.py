@@ -190,6 +190,19 @@ def has_permission(
 		debug and _debug_log("Checking if document/doctype is explicitly shared with user")
 		perm = false_if_not_shared()
 
+	# select permission is implied by read permission
+	if not perm and ptype == "select":
+		perm = has_permission(
+			doctype,
+			ptype="read",
+			doc=doc,
+			user=user,
+			raise_exception=raise_exception,
+			parent_doctype=parent_doctype,
+			debug=debug,
+			ignore_share_permissions=ignore_share_permissions,
+		)
+
 	return bool(perm)
 
 
@@ -298,7 +311,8 @@ def get_role_permissions(doctype_meta, user=None, is_owner=None, debug=False):
 				pvalue
 				and has_if_owner_enabled
 				and not has_permission_without_if_owner_enabled(ptype)
-				and ptype != "create"
+				# create and import make new records, which the user will own
+				and ptype not in ("create", "import")
 			):
 				perms["if_owner"][ptype] = cint(pvalue and is_owner)
 				# has no access if not owner
@@ -400,28 +414,39 @@ def has_user_permission(doc, user=None, debug=False, ptype=None):
 			if allowed_docs and str(d.get(field.fieldname)) not in allowed_docs:
 				# restricted for this link field, and no matching values found
 				# make the right message and exit
-				if d.get("parentfield"):
+				link_value = d.get(field.fieldname)
+				field_label = _(field.label, context=field.parent) if field.label else field.fieldname
+				if not link_value:
+					if d.get("parentfield"):
+						reason = _(
+							"Your User Permissions require field {0} in row {1} of this {2} record."
+						).format(field_label, d.idx, _(d.doctype))
+					else:
+						reason = _("Your User Permissions require field {0} in this {1} record.").format(
+							field_label, _(d.doctype)
+						)
+
+					if field.fetch_from and not field.fetch_if_empty:
+						source_fieldname = field.fetch_from.split(".")[0]
+						source_label = d.meta.get_translated_label(source_fieldname)
+						hint = _(
+							"It is fetched from field {0}. Check that {0} is set and has a {1} that you are allowed to access."
+						).format(source_label, _(field.options))
+					else:
+						hint = _("Set it to a {0} that you are allowed to access.").format(_(field.options))
+
+					msg = f"{reason} {hint}"
+				elif d.get("parentfield"):
 					# "You are not allowed to access this Employee record because it is linked
 					# to Company 'Restricted Company' in row 3, field Reference Type"
 					msg = _(
 						"You are not allowed to access this {0} record because it is linked to {1} '{2}' in row {3}, field {4}"
-					).format(
-						_(meta.name),
-						_(field.options),
-						d.get(field.fieldname) or _("empty"),
-						d.idx,
-						_(field.label, context=field.parent) if field.label else field.fieldname,
-					)
+					).format(_(meta.name), _(field.options), link_value, d.idx, field_label)
 				else:
 					# "You are not allowed to access Company 'Restricted Company' in field Reference Type"
 					msg = _(
 						"You are not allowed to access this {0} record because it is linked to {1} '{2}' in field {3}"
-					).format(
-						_(meta.name),
-						_(field.options),
-						d.get(field.fieldname) or _("empty"),
-						_(field.label, context=field.parent) if field.label else field.fieldname,
-					)
+					).format(_(meta.name), _(field.options), link_value, field_label)
 
 				push_perm_check_log(msg, debug=debug)
 
@@ -460,8 +485,8 @@ def has_controller_permissions(doc, ptype, user=None, debug=False) -> bool:
 	return True
 
 
-def get_doctypes_with_read():
-	return list({cstr(p.parent) for p in get_valid_perms() if p.parent and p.read})
+def get_doctypes_with_read(user=None):
+	return list({cstr(p.parent) for p in get_valid_perms(user=user) if p.parent and p.read})
 
 
 def get_valid_perms(doctype=None, user=None):
@@ -580,11 +605,13 @@ def add_user_permission(
 		).insert(ignore_permissions=ignore_permissions)
 
 
-def remove_user_permission(doctype, name, user):
+def remove_user_permission(doctype, name, user, ignore_permissions=False):
 	user_permission_name = frappe.db.get_value(
 		"User Permission", dict(user=user, allow=doctype, for_value=name)
 	)
-	frappe.delete_doc("User Permission", user_permission_name)
+	frappe.delete_doc(
+		"User Permission", user_permission_name, force=True, ignore_permissions=ignore_permissions
+	)
 
 
 def clear_user_permissions_for_doctype(doctype, user=None):
@@ -746,7 +773,7 @@ def filter_allowed_docs_for_doctype(user_permissions, doctype, with_default_doc=
 	for doc in user_permissions:
 		if not doc.get("applicable_for") or doc.get("applicable_for") == doctype:
 			allowed_doc.append(doc.get("doc"))
-			if doc.get("is_default") or len(user_permissions) == 1 and with_default_doc:
+			if doc.get("is_default") or (len(user_permissions) == 1 and with_default_doc):
 				default_doc = doc.get("doc")
 
 	return (allowed_doc, default_doc) if with_default_doc else allowed_doc
@@ -835,10 +862,16 @@ def has_child_permission(
 			)
 			return False
 
+		parent_doc = child_doc.parent_doc if hasattr(child_doc, "parent_doc") else None
+		if parent_doc is None:
+			parent_doc = child_doc.parent
+	else:
+		parent_doc = None
+
 	return has_permission(
 		parent_doctype,
 		ptype=ptype,
-		doc=child_doc and getattr(child_doc, "parent_doc", child_doc.parent),
+		doc=parent_doc,
 		user=user,
 		raise_exception=raise_exception,
 		debug=debug,

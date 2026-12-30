@@ -50,7 +50,7 @@ frappe.ui.form.get_attachment_lightbox_helper = frappe.ui.form.get_attachment_li
 			const item = {
 				src: url,
 				type: this.is_video_url(url) ? "html5video" : "image",
-				caption: caption || this.get_filename(url),
+				caption: frappe.utils.escape_html(caption || this.get_filename(url)),
 			};
 
 			if (item.type === "html5video") {
@@ -184,6 +184,17 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 		return false;
 	}
 
+	get_attachment_link(url) {
+		const parts = url.match(/^([^:]+),(data:.+)$/i);
+		const filename = frappe.utils.escape_html(parts ? parts[1] : this.get_file_name_from_url(url));
+		let href = parts ? parts[2] : url;
+		if (!/^(https?:|blob:|data:(image\/(png|gif|jpe?g|webp)|application\/pdf);)/i.test(href) &&
+			/^[a-z][a-z0-9+.-]*:/i.test(href.replace(/[\s\x00-\x1f]/g, ""))) {
+			href = "#";
+		}
+		return `<a class="attached-file-link" href="${frappe.utils.escape_html(href)}" target="_blank" title="${filename}">${filename}</a>`;
+	}
+
 	set_disp_area(value) {
 		let file_urls = this.get_files_from_value(value || this.value);
 		
@@ -193,16 +204,10 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 			
 			let html = '<div class="attached-files-list">';
 			file_urls.forEach(url => {
-				let filename = url.split("/").pop();
-				try {
-					filename = decodeURI(filename);
-				} catch (e) {
-					// ignore
-				}
 				html += `<div class="attached-file-item flex justify-between align-center" style="margin-bottom: 5px; padding: 5px 10px; border: 1px solid var(--border-color); background-color: var(--control-bg); border-radius: 8px;">
 					<div class="ellipsis" style="flex: 1;">
 						${frappe.utils.icon("es-line-link", "sm")}
-						<a class="attached-file-link" href="${url}" target="_blank" title="${filename}">${filename}</a>
+						${this.get_attachment_link(url)}
 					</div>
 				</div>`;
 			});
@@ -624,6 +629,7 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 	}
 
 	cleanup_failed_upload() {
+		this._pending_files = null;
 		// Revert value
 		this.value = this._value_before_upload;
 		this.render_files();
@@ -632,7 +638,7 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 		// Delete uploaded files
 		if (this._uploaded_attachments && this._uploaded_attachments.length > 0) {
 			this._uploaded_attachments.forEach(att => {
-				if (this.frm.attachments) {
+				if (this.frm?.attachments) {
 					this.frm.attachments.remove_attachment(att.name);
 				} else {
 						frappe.call({
@@ -649,7 +655,9 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 		let is_multiple = this.is_multiple_mode();
 		let options = {
 			allow_multiple: is_multiple,
+			on_upload_error: () => this.cleanup_failed_upload(),
 			on_success: (file) => {
+				if (!file) return this.cleanup_failed_upload();
 				this.on_upload_complete(file);
 				this.toggle_reload_button();
 			},
@@ -832,7 +840,6 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 
 				let html = `<div class="attached-files-list" style="margin-top: 10px;">${bulk_actions_html}`;
 				file_urls.forEach((url, index) => {
-					const filename = this.get_file_name_from_url(url);
 					const selector_html = this.is_bulk_delete_mode
 						? `
 							<label class="attach-multi-select-row" style="margin-right: 8px;">
@@ -854,7 +861,7 @@ frappe.ui.form.ControlAttach = class ControlAttach extends frappe.ui.form.Contro
 								${selector_html}
 							<div class="ellipsis" style="flex: 1;">
 								${frappe.utils.icon("es-line-link", "sm")}
-								<a class="attached-file-link" href="${url}" target="_blank">${filename}</a>
+								${this.get_attachment_link(url)}
 							</div>
 							</div>
 							<div>

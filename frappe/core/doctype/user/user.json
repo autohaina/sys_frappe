@@ -59,6 +59,7 @@
   "view_switcher",
   "form_settings_section",
   "form_sidebar",
+  "form_navigation_buttons",
   "timeline",
   "dashboard",
   "change_password",
@@ -515,7 +516,7 @@
    "permlevel": 1
   },
   {
-   "description": "Restrict user from this IP address only. Multiple IP addresses can be added by separating with commas. Also accepts partial IP addresses like (111.111.111)",
+   "description": "Allow this user to log in only from these networks, in CIDR notation. Separate multiple networks with commas, e.g. 10.0.0.0/24, 203.0.113.7/32, 2001:db8::/32. A single address is saved as /32 (IPv4) or /128 (IPv6).",
    "fieldname": "restrict_ip",
    "fieldtype": "Small Text",
    "label": "Restrict IP",
@@ -826,6 +827,12 @@
    "fieldname": "wecom_userids",
    "fieldtype": "Small Text",
    "label": "\u4f01\u4e1a\u5fae\u4fe1\u7ed1\u5b9a"
+  },
+  {
+   "default": "1",
+   "fieldname": "form_navigation_buttons",
+   "fieldtype": "Check",
+   "label": "Navigation Buttons"
   }
  ],
  "icon": "fa fa-user",
@@ -889,7 +896,7 @@
   }
  ],
  "make_attachments_public": 1,
- "modified": "2026-08-06 21:01:19.112186",
+ "modified": "2026-12-15 03:35:48.316362",
  "modified_by": "Administrator",
  "module": "Core",
  "name": "User",

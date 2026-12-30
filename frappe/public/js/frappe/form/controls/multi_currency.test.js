@@ -404,7 +404,7 @@ test("multi-currency picker keeps normal stacking order until its menu is opened
 	assert.match(setup_method, /\$input\.after\(this\.\$currency_picker\);/);
 });
 
-test("multi-currency amount control never caches rate 1 and forgets rates when the document changes", () => {
+test("multi-currency amount control never caches rate 1 and forgets rates when the document changes", async () => {
 	const vm = require("node:vm");
 	const control_source = fs.readFileSync(path.join(__dirname, "currency.js"), "utf8");
 	const context = {
@@ -437,6 +437,16 @@ test("multi-currency amount control never caches rate 1 and forgets rates when t
 	control.docname = "new-payment_application-1";
 	control.reset_exchange_rate_cache_on_document_change();
 	assert.equal(control.get_cached_exchange_rate("USD"), 0);
+
+	let respond;
+	context.frappe.call = ({ callback }) => { respond = callback; };
+	const old_request = control.get_exchange_rate("RUB");
+	control.docname = "PA-NEXT";
+	control.reset_exchange_rate_cache_on_document_change();
+	control.set_cached_exchange_rate("RUB", 0.081);
+	respond({ message: 0.095 });
+	assert.equal(await old_request, 0);
+	assert.equal(control.get_cached_exchange_rate("RUB"), 0.081);
 });
 
 test("multi-currency amount control commits only on native change", () => {

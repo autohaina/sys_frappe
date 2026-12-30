@@ -35,6 +35,10 @@ global.frappe = {
     },
   },
   utils: {
+    escape_html(value) {
+      return String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;")
+        .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    },
     icon(name) {
       return `<svg data-icon="${name}"></svg>`;
     },
@@ -205,6 +209,36 @@ test("attachment lightbox binding makes DOCX links download directly", () => {
   assert.equal(links[0].attributes.download, "Contract 25.DOCX");
   assert.equal(links[1].attributes.target, "_blank");
   assert.equal(links[1].attributes.download, undefined);
+});
+
+test("attachment links and preview captions escape filenames", () => {
+  const control = Object.create(frappe.ui.form.ControlAttach.prototype);
+  const html = control.get_attachment_link('/files/%3Cphoto%3E".jpg');
+  assert.match(html, /title="&lt;photo&gt;&quot;\.jpg"/);
+  assert.match(html, /href="\/files\/%3Cphoto%3E&quot;\.jpg"/);
+  assert.match(control.get_attachment_link("javascript:void(0)"), /href="#"/);
+  assert.match(control.get_attachment_link("图.png,data:image/png;base64,AA=="), /title="图.png"/);
+  const item = get_attachment_lightbox_helper().build_item("/files/%3Cphoto%3E.jpg");
+  assert.equal(item.caption, "&lt;photo&gt;.jpg");
+});
+
+test("failed multi-upload restores the field and removes only this batch once", () => {
+  const control = Object.create(frappe.ui.form.ControlAttach.prototype);
+  const removed = [];
+  control.df = { options: "multiple" };
+  control.frm = { meta: {}, attachments: { remove_attachment: name => removed.push(name) } };
+  control.value = '["/files/old.jpg"]';
+  control.set_upload_options();
+  control.value = '["/files/old.jpg","/files/new.jpg"]';
+  control._pending_files = JSON.parse(control.value);
+  control._uploaded_attachments.push({ name: "new" });
+  control.render_files = () => {};
+  control.parse_validate_and_set_in_model = value => { control.model = value; };
+  control.upload_options.on_upload_error();
+  control.upload_options.on_upload_error();
+  assert.equal(control.model, '["/files/old.jpg"]');
+  assert.equal(control._pending_files, null);
+  assert.deepEqual(removed, ["new"]);
 });
 
 test("bulk delete removes selected stale urls from multi-attach field", async () => {
